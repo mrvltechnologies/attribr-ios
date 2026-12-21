@@ -927,6 +927,16 @@ public final class Attribr {
         defer { isFlushing = false }
 
         let origin = AttribrTelemetryContext.generation ?? ConsentGeneration.shared.snapshot()
+        // Set when this drain stops because the consent generation moved on (withdraw, then regrant). The
+        // regrant's own flush was coalesced away by `isFlushing`, so once this stale drain has given up a fresh
+        // drain for the CURRENT generation must be scheduled — otherwise work parked under the new grant would
+        // sit until the next launch. The fresh drain re-reads storage; it never inherits this snapshot.
+        var abortedForStaleGeneration = false
+        defer {
+            if abortedForStaleGeneration && consent.isGranted {
+                scheduleTelemetry { await self.flushQueue() }
+            }
+        }
         let pending = queue.peek()
         guard !pending.isEmpty else { return }
         log.info("Flushing \(pending.count) queued events")
@@ -934,7 +944,10 @@ public final class Attribr {
         for event in pending {
             // Re-check before EVERY event: consent can be withdrawn while a flush is suspended in a
             // network await. Parked events stay queued (unknown) or were purged (revoked).
-            if event.kind != .delete && !ConsentGeneration.shared.permits(origin) { break }
+            if event.kind != .delete && !ConsentGeneration.shared.permits(origin) {
+                abortedForStaleGeneration = ConsentGeneration.shared.snapshot() != origin
+                break
+            }
             if !consent.isGranted && event.kind != .delete { continue }
             if event.attempts >= EventQueue.maxAttempts {
                 queue.remove(id: event.id)
@@ -965,7 +978,10 @@ public final class Attribr {
 
             // The snapshot may have survived a revoke/regrant while awaiting
             // a network response. Never apply an old result to new work.
-            if event.kind != .delete && !ConsentGeneration.shared.sameGeneration(origin) { break }
+            if event.kind != .delete && !ConsentGeneration.shared.sameGeneration(origin) {
+                abortedForStaleGeneration = true
+                break
+            }
             switch result {
             case .success:
                 queue.remove(id: event.id)
