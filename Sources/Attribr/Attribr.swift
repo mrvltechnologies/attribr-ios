@@ -273,6 +273,25 @@ public final class Attribr {
         }
     }
 
+    /// replaces every identifier this SDK creates
+    /// (device hash, install ID, purchase account token), restarts the retention
+    /// clock and discards queued events, which still carry the old identifiers.
+    ///
+    /// Not covered, because Apple issues them and an app cannot change them:
+    /// StoreKit transaction numbers and the APNs token.
+    ///
+    /// Returns false, having changed nothing, when the new device identity could
+    /// not be stored.
+    @discardableResult
+    public static func resetIdentifiers() -> Bool {
+        guard (shared?.deviceId ?? DeviceIdentifier()).rotate() else { return false }
+        InstallInstance.reset()
+        AppAccountTokenProvider.reset()
+        UserDefaults.standard.removeObject(forKey: "attribr.lastSeenAt")
+        shared?.queue.purge()
+        return true
+    }
+
     /// Delete all data for this device. Implements GDPR right to be forgotten.
     /// Call this when the user requests data deletion from your app's Settings.
     ///
@@ -431,13 +450,15 @@ public final class Attribr {
     ///   - currency: ISO 4217 code, default "USD"
     ///   - originalTransactionId: StoreKit original transaction ID for deduplication
     ///   - store: Store identifier — "apple" (default), "google", "stripe", or "other"
+    ///   - environment: "production", "sandbox" or "xcode"
     public static func trackSubscriptionEvent(
         productId: String,
         eventType: String,
         revenue: Double? = nil,
-        currency: String = "USD",
+        currency: String? = "USD",
         originalTransactionId: String? = nil,
-        store: String = "apple"
+        store: String = "apple",
+        environment: String? = nil
     ) {
         guard let sdk = shared else { return }
         guard sdk.consent.isGranted else {
@@ -454,7 +475,8 @@ public final class Attribr {
                 revenue: revenue,
                 currency: currency,
                 originalTransactionId: originalTransactionId,
-                store: store
+                store: store,
+                environment: environment
             )
         }
     }
@@ -711,7 +733,11 @@ public final class Attribr {
     private func sendDelete() async -> Bool {
         let deviceHash = deviceId.hash()
         let appId = Bundle.main.bundleIdentifier ?? "unknown"
-        let body = ["app_id": appId, "device_hash": deviceHash]
+        // the install ID is the only link to
+        // purchase-discovery and crash rows. Sent before it is reset below, so the
+        // server can cover them; the current endpoint ignores it.
+        let body = ["app_id": appId, "device_hash": deviceHash,
+                    "sdk_install_instance_id_hash": InstallInstance.hashHex()]
 
         guard let data = try? JSONSerialization.data(withJSONObject: body) else { return false }
 
@@ -722,6 +748,8 @@ public final class Attribr {
             // matched to the deleted server record on next launch.
             InstallInstance.reset()                                              // backup-excluded install UUID file (+ legacy UserDefaults copy)
             deviceId.clearPersistedHash()                                        // iCloud KV + in-memory device hash
+            deviceId.rotate()                                                    // a later opt-in gets a new hash
+            AppAccountTokenProvider.reset()                                      // and a new purchase token
             UserDefaults.standard.removeObject(forKey: "attribr.lastSeenAt")    // retention clock
             queue.clear()                                                         // pending queued events
             log.info("deleteAllData: server confirmed — all local state cleared")
@@ -795,27 +823,38 @@ public final class Attribr {
         }
     }
 
+    /// `revenue_usd` is filled in only when the
+    /// amount really is in US dollars. Any other amount goes in `revenue`, next to
+    /// its currency, instead of being mislabelled.
+    static func subscriptionBody(
+        productId: String, eventType: String, revenue: Double?, currency: String?,
+        originalTransactionId: String?, store: String, environment: String?
+    ) -> [String: Any] {
+        var body: [String: Any] = ["product_id": productId, "event_type": eventType, "store": store]
+        if let currency { body["currency"] = currency }
+        if let revenue, let currency {
+            body["revenue"] = revenue
+            if currency == "USD" { body["revenue_usd"] = revenue }
+        }
+        if let originalTransactionId { body["original_transaction_id"] = originalTransactionId }
+        if let environment { body["environment"] = environment }
+        return body
+    }
+
     private func sendSubscriptionEvent(
         productId: String,
         eventType: String,
         revenue: Double?,
-        currency: String,
+        currency: String?,
         originalTransactionId: String?,
-        store: String
+        store: String,
+        environment: String?
     ) async {
-        let deviceHash = deviceId.hash()
-        let appId = Bundle.main.bundleIdentifier ?? "unknown"
-
-        var body: [String: Any] = [
-            "app_id": appId,
-            "device_hash": deviceHash,
-            "product_id": productId,
-            "event_type": eventType,
-            "currency": currency,
-            "store": store
-        ]
-        if let revenue { body["revenue_usd"] = revenue }
-        if let originalTransactionId { body["original_transaction_id"] = originalTransactionId }
+        var body = Self.subscriptionBody(
+            productId: productId, eventType: eventType, revenue: revenue, currency: currency,
+            originalTransactionId: originalTransactionId, store: store, environment: environment)
+        body["app_id"] = Bundle.main.bundleIdentifier ?? "unknown"
+        body["device_hash"] = deviceId.hash()
 
         guard let data = try? JSONSerialization.data(withJSONObject: body) else { return }
 

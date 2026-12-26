@@ -1,5 +1,17 @@
 # Attribr Swift SDK — Changelog
 
+## Unreleased — Identifier reset, honest currency labels, bundled privacy manifest
+
+Not tagged.
+- **`Attribr.resetIdentifiers()`** replaces the device hash, install ID and purchase account token, and discards queued
+  events. The device hash changes through a random Keychain value; without a reset it is unchanged. Returns `false`,
+  having changed nothing, if the new value cannot be stored. `deleteAllData` now rotates the identifiers too.
+- **`trackSubscriptionEvent`** takes an optional `environment`. `revenue_usd` is sent only for US dollars; any amount is
+  sent as `revenue` with its `currency`. **Server action:** the endpoint must read `revenue` + `currency`.
+- The deletion request includes `sdk_install_instance_id_hash`. **Server action:** use it to cover rows keyed by install.
+- `PrivacyInfo.xcprivacy` is now bundled with the package; before, it existed but was not shipped.
+- `NetworkClient` refuses plain HTTP, except to a local host.
+
 ## Unreleased — Fix: consent is enforced at dispatch (attribr-ios#1)
 
 Not tagged. Behaviour change for host apps:

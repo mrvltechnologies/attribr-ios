@@ -61,7 +61,7 @@ final class DeviceIdentifierTests: XCTestCase {
     }
 
     func testInstanceCachesHash() {
-        let identifier = DeviceIdentifier()
+        let identifier = DeviceIdentifier(nonce: MemoryNonce())
         let first = identifier.hash()
         let second = identifier.hash()
         XCTAssertEqual(first, second, "Cached value must match first call")
@@ -76,7 +76,7 @@ final class DeviceIdentifierTests: XCTestCase {
     // ── Nil IDFV (pre-first-unlock) fail-closed behaviour ─────────────────
 
     func testNilIDFVReturnsEphemeralHashWithoutCaching() {
-        let identifier = DeviceIdentifier(idfvProvider: { nil })
+        let identifier = DeviceIdentifier(idfvProvider: { nil }, nonce: MemoryNonce())
 
         let h1 = identifier.hash()
         let h2 = identifier.hash()
@@ -96,7 +96,7 @@ final class DeviceIdentifierTests: XCTestCase {
 
     func testHashRecoversOnceIDFVBecomesAvailable() {
         let box = IDFVBox(nil)
-        let identifier = DeviceIdentifier(idfvProvider: { box.value })
+        let identifier = DeviceIdentifier(idfvProvider: { box.value }, nonce: MemoryNonce())
 
         // Pre-unlock: ephemeral, uncached.
         _ = identifier.hash()

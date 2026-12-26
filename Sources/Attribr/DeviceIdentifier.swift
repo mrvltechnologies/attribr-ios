@@ -29,9 +29,29 @@ final class DeviceIdentifier: @unchecked Sendable {
     /// `UIDevice.current.identifierForVendor`; tests inject `nil` to exercise
     /// the pre-first-unlock path (unreachable on the macOS test host).
     private let idfvProvider: @Sendable () -> String?
+    private let nonce: IdentityNonceStoring
 
-    init(idfvProvider: @escaping @Sendable () -> String? = DeviceIdentifier.idfvString) {
+    init(idfvProvider: @escaping @Sendable () -> String? = DeviceIdentifier.idfvString,
+         nonce: IdentityNonceStoring = KeychainIdentityNonce()) {
         self.idfvProvider = idfvProvider
+        self.nonce = nonce
+    }
+
+    /// makes the next `hash()` unrelated to every
+    /// earlier one by mixing in a new random value that never leaves the device.
+    /// Before this, a reset re-derived the same hash from the same IDFV.
+    /// Returns false when the random value could not be stored; the old hash
+    /// then stays in use and the caller must not claim a reset.
+    @discardableResult
+    func rotate() -> Bool {
+        lock.withLock {
+            guard nonce.replace(with: UUID().uuidString) else { return false }
+            _cached = nil
+            let kv = NSUbiquitousKeyValueStore.default
+            kv.removeObject(forKey: Self.kvKey)
+            kv.synchronize()
+            return true
+        }
     }
 
     func hash() -> String {
@@ -58,7 +78,10 @@ final class DeviceIdentifier: @unchecked Sendable {
             }
 
             // Derive fresh hash from IDFV + bundleId + salt
-            let hash = Self.computeHash(idfv: idfv)
+            // An unreadable nonce must not fall back to the pre-reset hash.
+            let currentNonce: String?
+            do { currentNonce = try nonce.current() } catch { return Self.computeHash(idfv: UUID().uuidString) }
+            let hash = Self.computeHash(idfv: idfv, nonce: currentNonce)
 
             // Persist to iCloud KV (best-effort — silent no-op if entitlement absent)
             kv.set(hash, forKey: Self.kvKey)
@@ -89,9 +112,10 @@ final class DeviceIdentifier: @unchecked Sendable {
         return computeHash(idfv: idfv)
     }
 
-    static func computeHash(idfv: String) -> String {
+    /// Without a nonce (nobody has reset) the value is what earlier versions sent.
+    static func computeHash(idfv: String, nonce: String? = nil) -> String {
         let bundle = Bundle.main.bundleIdentifier ?? "unknown"
-        let raw = "\(idfv):\(bundle):\(salt)"
+        let raw = "\(idfv):\(bundle):\(salt)" + (nonce.map { ":\($0)" } ?? "")
 
         let data = Data(raw.utf8)
         let digest = SHA256.hash(data: data)

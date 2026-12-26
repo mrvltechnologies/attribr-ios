@@ -32,7 +32,9 @@ let package = Package(
     targets: [
         .target(
             name: "Attribr",
-            path: "Sources/Attribr"
+            path: "Sources/Attribr",
+            // the manifest existed but was never bundled.
+            resources: [.copy("PrivacyInfo.xcprivacy")]
         ),
         .testTarget(
             name: "AttribrTests",
