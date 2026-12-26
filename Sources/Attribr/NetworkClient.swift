@@ -11,6 +11,7 @@ enum NetworkError: Error, Sendable {
     case httpError(Int, Data)
     case transportError(Error)
     case encodingError
+    case insecureTransport
     case maxRetriesExceeded
 }
 
@@ -63,15 +64,23 @@ final class NetworkClient: @unchecked Sendable {
         // Endpoints are normally relative paths resolved against the Supabase
         // Edge Functions `baseURL`. The revenue-discovery intake, however,
         // lives on the Attribr dashboard host as an absolute URL — detect
-        // absolute http(s) endpoints and use them as-is so queued
-        // `.revenueDiscovery` events flush to the right host. The same
-        // `X-Attribr-Key` header applies either way.
+        // absolute HTTPS endpoints and use them as-is so queued
+        // `.revenueDiscovery` events flush to the right host. Plain HTTP is
+        // rejected rather than silently accepted.
         let url: URL
-        if path.hasPrefix("https://") || path.hasPrefix("http://"),
-           let absolute = URL(string: path) {
+        if path.hasPrefix("http://") {
+            logger.error("Refusing insecure transport")
+            return .failure(.insecureTransport)
+        } else if path.hasPrefix("https://"), let absolute = URL(string: path) {
             url = absolute
         } else {
             url = baseURL.appendingPathComponent(path)
+        }
+        let scheme = url.scheme?.lowercased()
+        let localHost = ["localhost", "127.0.0.1", "0.0.0.0"].contains(url.host?.lowercased() ?? "")
+        guard scheme == "https" || (scheme == "http" && localHost) else {
+            logger.error("Refusing insecure transport")
+            return .failure(.insecureTransport)
         }
         var attempt = 0
 
