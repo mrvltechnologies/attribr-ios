@@ -58,11 +58,12 @@ public final class Attribr {
     internal static func initializeForTesting(
         apiKey: String,
         config: AttribrConfiguration = AttribrConfiguration(),
-        session: URLSession
+        session: URLSession,
+        deviceId: DeviceIdentifier = DeviceIdentifier()
     ) {
         shared = nil
         _apiKey = apiKey
-        shared = Attribr(apiKey: apiKey, config: config, session: session)
+        shared = Attribr(apiKey: apiKey, config: config, session: session, deviceId: deviceId)
     }
 
     /// Nonisolated key store — set once during `initialize()`, read by
@@ -94,12 +95,13 @@ public final class Attribr {
 
     // MARK: - Init
 
-    private init(apiKey: String, config: AttribrConfiguration, session: URLSession? = nil) {
+    private init(apiKey: String, config: AttribrConfiguration, session: URLSession? = nil,
+                 deviceId: DeviceIdentifier = DeviceIdentifier()) {
         self.apiKey = apiKey
         self.config = config
         self.log = AttribrLogger(enabled: config.debugLogging)
         self.consent = ConsentManager()
-        self.deviceId = DeviceIdentifier()
+        self.deviceId = deviceId
         self.queue = EventQueue(maxSize: config.maxQueueSize, logger: log)
         let consentForGate = self.consent
         self.network = NetworkClient(apiKey: apiKey, config: config, logger: log, session: session,
@@ -731,7 +733,12 @@ public final class Attribr {
     }
 
     private func sendDelete() async -> Bool {
-        let deviceHash = deviceId.hash()
+        // A throwaway hash would match nothing on the server, which would still answer
+        // "deleted", and the local link to the real record would then be lost.
+        guard let deviceHash = deviceId.stableHash() else {
+            log.error("deleteAllData: the device hash cannot be read right now — nothing sent, nothing cleared; try again later")
+            return false
+        }
         let appId = Bundle.main.bundleIdentifier ?? "unknown"
         // the install ID is the only link to
         // purchase-discovery and crash rows. Sent before it is reset below, so the
@@ -747,12 +754,12 @@ public final class Attribr {
             // Clear every local persistence layer so this device cannot be
             // matched to the deleted server record on next launch.
             InstallInstance.reset()                                              // backup-excluded install UUID file (+ legacy UserDefaults copy)
-            deviceId.clearPersistedHash()                                        // iCloud KV + in-memory device hash
-            deviceId.rotate()                                                    // a later opt-in gets a new hash
+            let rotated = deviceId.retireHash()                                  // iCloud KV + in-memory hash; a later opt-in gets a new one
             AppAccountTokenProvider.reset()                                      // and a new purchase token
             UserDefaults.standard.removeObject(forKey: "attribr.lastSeenAt")    // retention clock
             queue.clear()                                                         // pending queued events
-            log.info("deleteAllData: server confirmed — all local state cleared")
+            log.info(rotated ? "deleteAllData: server confirmed — all local state cleared"
+                             : "deleteAllData: server confirmed — local state cleared; the new device hash could not be stored yet and will be retried before the next use")
             return true
         case .failure(let err):
             log.error("deleteAllData failed: \(err)")
